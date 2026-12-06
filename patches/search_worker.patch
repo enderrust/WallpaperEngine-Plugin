@@ -1,0 +1,66 @@
+--- a/src/scripts/wallpaper/search_worker.py
++++ b/src/scripts/wallpaper/search_worker.py
+@@ -21,6 +21,7 @@
+ 
+ import get_bing_links
+ import get_ddg_links
++import get_wallpaperengine_links
+ 
+ USER_AGENT = get_ddg_links.USER_AGENT
+ STOP_EVENT = threading.Event()
+@@ -284,6 +285,28 @@
+         status_out["state"] = "done" if emitted > 0 else "empty"
+ 
+ 
++def iter_wallpaperengine_results(query, status_out, max_results=0, max_pages=8):
++    emitted = 0
++    try:
++        for item in get_wallpaperengine_links.iter_results(
++            query,
++            max_pages=max_pages,
++            max_results=max_results,
++            stop_event=STOP_EVENT,
++        ):
++            if STOP_EVENT.is_set():
++                break
++            emitted += 1
++            yield item
++    except Exception:
++        if emitted == 0:
++            status_out["state"] = "error"
++    if emitted > 0:
++        status_out["state"] = "done"
++    elif "state" not in status_out:
++        status_out["state"] = "empty"
++
++
+ def iter_web_results(query, screen_w, screen_h, max_pages, control_file, status_out):
+     seen = set()
+     engines = (get_ddg_links.iter_ddg_results, get_bing_links.iter_bing_results)
+@@ -383,6 +406,8 @@
+     status_out = {}
+     if args.provider == "wallhaven":
+         source_iter = iter_wallhaven_results(args.query, args.run_dir, status_out, max_results=0)
++    elif args.provider == "wallpaperengine":
++        source_iter = iter_wallpaperengine_results(args.query, status_out, max_results=0, max_pages=args.max_pages)
+     else:
+         source_iter = iter_web_results(args.query, args.width, args.height, args.max_pages, control_file, status_out)
+ 
+@@ -445,6 +470,8 @@
+                 "width": int(cand.get("width") or 0),
+                 "height": int(cand.get("height") or 0),
+                 "title": cand.get("title") or "",
++                "weId": str(cand.get("weId") or ""),
++                "subs": int(cand.get("subs") or 0),
+             }
+             saved_items.append(record)
+             with STATE_LOCK:
+@@ -556,7 +583,7 @@
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--query", required=True)
+     parser.add_argument("--session", type=int, default=0)
+-    parser.add_argument("--provider", choices=("ddg", "wallhaven"), default="ddg")
++    parser.add_argument("--provider", choices=("ddg", "wallhaven", "wallpaperengine"), default="wallpaperengine")
+     parser.add_argument("--search-dir", required=True)
+     parser.add_argument("--cache-dir", required=True)
+     parser.add_argument("--run-dir", required=True)

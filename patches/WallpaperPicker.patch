@@ -1,0 +1,214 @@
+--- a/src/quickshell/wallpaper/WallpaperPicker.qml
++++ b/src/quickshell/wallpaper/WallpaperPicker.qml
+@@ -42,9 +42,11 @@
+     property int searchSessionId: 0
+ 
+     property bool isDownloadingWallpaper: false
++    property bool isDownloadingWallpaperEngine: false
+     property string currentDownloadName: ""
+     property string downloadErrorMessage: ""
+     property int downloadToken: 0
++    property int wallpaperEngineToken: 0
+     property string searchStatus: "idle"
+     property var searchMetaLookup: ({})
+     property var searchSeenKeys: ({})
+@@ -414,6 +416,21 @@
+         }
+     }
+ 
++    Process {
++        id: wallpaperEngineApplyProcess
++        running: false
++        property int activeToken: 0
++
++        onExited: (exitCode) => {
++            if (activeToken !== window.wallpaperEngineToken) return;
++            window.isDownloadingWallpaperEngine = false;
++            if (exitCode !== 0 && exitCode !== 8) {
++                window.downloadErrorMessage = I18n.t("wallpaper.notifications.download_failed", "Download failed");
++                downloadErrorTimer.restart();
++            }
++        }
++    }
++
+     Timer {
+         id: searchBatchTimer
+         interval: 45
+@@ -680,6 +697,43 @@
+         return true;
+     }
+ 
++    readonly property string wallpaperEngineStopFile: Caching.getRunDir("wallpaper") + "/we_apply_stop"
++
++    function createWallpaperEngineStopFile() {
++        Quickshell.execDetached(["touch", window.wallpaperEngineStopFile]);
++    }
++
++    function removeWallpaperEngineStopFile() {
++        Quickshell.execDetached(["rm", "-f", window.wallpaperEngineStopFile]);
++    }
++
++    function applyWallpaperEngine(weId, title, thumbPath) {
++        if (!weId) return;
++        let outputs = window.getMonitorOutputs();
++        if (outputs === "none") return;
++
++        window.wallpaperEngineToken++;
++        let token = window.wallpaperEngineToken;
++        window.downloadErrorMessage = "";
++        downloadErrorTimer.stop();
++        window.isDownloadingWallpaperEngine = true;
++        window.currentDownloadName = thumbPath ? String(thumbPath).split("/").pop() : ("WE_" + weId);
++        window.createWallpaperEngineStopFile();
++
++        wallpaperEngineApplyProcess.running = false;
++        wallpaperEngineApplyProcess.activeToken = token;
++        wallpaperEngineApplyProcess.command = [
++            "bash",
++            window.scriptDir + "/wallpaperengine_apply.sh",
++            String(weId),
++            outputs,
++            thumbPath || "",
++            title || "",
++            window.wallpaperEngineStopFile
++        ];
++        wallpaperEngineApplyProcess.running = true;
++    }
++
+     function applyWallpaper(safeFileName, isVideo) {
+         if (!safeFileName || window.isApplying) return;
+ 
+@@ -702,6 +756,13 @@
+         wallpaperHistoryReader.reload();
+ 
+         if (window.currentFilter === "Search" && window.hasSearched) {
++            let meta = window.searchMetaLookup[safeFileName] || {};
++            if (meta.weId) {
++                let rawSearchDir = decodeURIComponent(window.searchDir.replace(/^file:\/\//, ""));
++                window.applyWallpaperEngine(meta.weId, meta.title || "", rawSearchDir + "/" + safeFileName);
++                return;
++            }
++
+             let alreadyExists = window.isDownloaded(safeFileName);
+             let existingFile = window.srcDir + "/" + window.getOriginalFileName(safeFileName);
+             let targetSaveName = safeFileName.replace(/\.webp$/i, ".jpg");
+@@ -714,7 +775,6 @@
+                     Matugen.generate(existingFile);
+                 }
+             } else {
+-                let meta = window.searchMetaLookup[safeFileName] || {};
+                 window.downloadToken++;
+                 let token = window.downloadToken;
+                 window.downloadErrorMessage = "";
+@@ -744,6 +804,12 @@
+         let finalPath = lookup.filePath || (window.srcDir + "/" + realFileName);
+         let posterPath = lookup.posterPath || "";
+ 
++        let weMatch = String(safeFileName).match(/^WE_(\d+)\./i) || String(realFileName).match(/^WE_(\d+)\./i);
++        if (weMatch) {
++            window.applyWallpaperEngine(weMatch[1], "", "");
++            return;
++        }
++
+         window.setWallpaperOnMonitors(finalPath, randomTransition);
+ 
+         let isVid = isVideo || window.isVideoTarget(safeFileName) || finalPath.toLowerCase().match(/\.(mp4|mkv|mov|webm)$/) !== null;
+@@ -895,6 +961,7 @@
+ 
+     onVisibleChanged: {
+         if (!visible) {
++            window.removeWallpaperEngineStopFile();
+             window._refreshedForDisplay = false;
+             window.isExiting = false;
+             exitAnim.stop();
+@@ -949,11 +1016,12 @@
+     property bool isLoading: srcModel.status === FolderListModel.Loading
+ 
+     property bool showSpinner: window.isDownloadingWallpaper ||
++                               window.isDownloadingWallpaperEngine ||
+                                (window.currentFilter === "Search" && window.isSearchRunning && !window.isSearchPaused) ||
+                                (window.currentFilter !== "Search" && window.isLoading)
+ 
+     property string currentNotification: {
+-        if (window.isDownloadingWallpaper) return I18n.t("wallpaper.notifications.downloading");
++        if (window.isDownloadingWallpaper || window.isDownloadingWallpaperEngine) return I18n.t("wallpaper.notifications.downloading");
+         if (window.downloadErrorMessage !== "") return window.downloadErrorMessage;
+         if (window.currentFilter === "Search") {
+             if (!window.hasSearched) return I18n.t("wallpaper.notifications.type_to_search");
+@@ -1042,7 +1110,8 @@
+ 
+         let rawSearchDir = decodeURIComponent(window.searchDir.replace(/^file:\/\//, ""));
+         let currentSession = window.searchSessionId;
+-        let provider = Config.getSetting("wallpaperSearchProvider", "ddg") === "wallhaven" ? "wallhaven" : "ddg";
++        let provider = Config.getSetting("wallpaperSearchProvider", "wallpaperengine");
++        if (["ddg", "wallhaven", "wallpaperengine"].indexOf(provider) === -1) provider = "wallpaperengine";
+         let dpr = (typeof Screen !== "undefined" && Screen.devicePixelRatio > 0) ? Screen.devicePixelRatio : 1;
+         let screenW = Math.max(1, Math.round(((typeof Screen !== "undefined" && Screen.width > 0) ? Screen.width : 1920) * dpr));
+         let screenH = Math.max(1, Math.round(((typeof Screen !== "undefined" && Screen.height > 0) ? Screen.height : 1080) * dpr));
+@@ -1065,7 +1134,7 @@
+             "--width", String(screenW),
+             "--height", String(screenH),
+             "--max-results", String(window.maxSearchWallpapers),
+-            "--max-pages", "0",
++            "--max-pages", "8",
+             "--batch-size", "20",
+             "--on-demand"
+         ];
+@@ -1344,7 +1413,9 @@
+                             referer: it.referer || "",
+                             width: Number(it.width || 0),
+                             height: Number(it.height || 0),
+-                            title: it.title || ""
++                            title: it.title || "",
++                            weId: it.weId || "",
++                            subs: Number(it.subs || 0)
+                         };
+                     }
+                 }
+@@ -1908,6 +1979,27 @@
+         window.appendSearchBatch(queued);
+     }
+ 
++    function sortSearchDisplayModel() {
++        if (window.currentFilter !== "Search" || displayModel.count < 2) return;
++        let meta = window.searchMetaLookup || {};
++        let rows = [];
++        for (let i = 0; i < displayModel.count; i++) rows.push(displayModel.get(i));
++        rows.sort((a, b) => (Number((meta[b.fileName] || {}).subs) || 0) - (Number((meta[a.fileName] || {}).subs) || 0));
++        let changed = false;
++        for (let i = 0; i < rows.length; i++) {
++            if (rows[i].fileName !== displayModel.get(i).fileName) { changed = true; break; }
++        }
++        if (!changed) return;
++        let currentName = view.currentIndex >= 0 && view.currentIndex < rows.length ? rows[view.currentIndex].fileName : "";
++        displayModel.clear();
++        displayModel.append(rows);
++        if (currentName) {
++            for (let i = 0; i < rows.length; i++) {
++                if (rows[i].fileName === currentName) { view.currentIndex = i; break; }
++            }
++        }
++    }
++
+     function appendSearchBatch(records) {
+         if (!records || records.length === 0) return;
+         let batch = [];
+@@ -1925,7 +2017,9 @@
+                 referer: record.referer || "",
+                 width: Number(record.width || 0),
+                 height: Number(record.height || 0),
+-                title: record.title || ""
++                title: record.title || "",
++                weId: record.weId || "",
++                subs: Number(record.subs || 0)
+             };
+             metaUpdated = true;
+ 
+@@ -1957,6 +2051,7 @@
+         if (window.currentFilter === "Search") {
+             let isFirst = displayModel.count === 0;
+             displayModel.append(batch);
++            window.sortSearchDisplayModel();
+             window.updateVisibleCount();
+ 
+             if (isFirst) {

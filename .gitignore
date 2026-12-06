@@ -1,0 +1,12 @@
+# build / cache junk
+__pycache__/
+*.py[cod]
+*.bak
+*.bak-*
+*.tmp
+*.log
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
